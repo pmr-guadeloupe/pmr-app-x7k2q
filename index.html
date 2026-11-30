@@ -382,6 +382,7 @@ function majHeuresGoogle(rs, added) {
     if (n.conformity && n.conformity !== r.conformity) maj.conformity = n.conformity; // conforme / non conforme
     if (r.status === "waiting" && n.time !== r.time) { maj.time = n.time; maj.notes = n.notes; }
     if (n.lieu && n.lieu !== r.lieu) maj.lieu = n.lieu; // provenance / destination
+    if (n.transit && n.transit !== r.transit) maj.transit = n.transit; // passager en correspondance
     if (n.type && n.type !== r.type && !r.typeDeclared) maj.type = n.type; // sauf si le type a été corrigé à la main // CHG : nouveau type de chaise
     if (n.noShow && !r.annuleVu && r.status === "waiting") { maj.noShow = true; maj.annuleVu = true; } // passager annulé (DEL/CNL)
     return Object.keys(maj).length ? { ...r, ...maj } : r;
@@ -425,6 +426,7 @@ function fichesDepuisFeuille(lignes) {
       luggage: 0,
       conformity: f["Conformité"] === "NC" ? "NC" : "C",
       lieu: String(f["Lieu"] || "").toUpperCase(),
+      transit: (String(f["Objet du mail"] || "").match(/TRANSIT [A-Z]{3}→PTP→[A-Z]{3}/) || [""])[0],
       ...(/annul/i.test(String(f["Statut"] || "")) ? { noShow: true, annuleVu: true } : {}),
       createdAt: Date.now(),
     };
@@ -11645,6 +11647,7 @@ function MissionRow({ mission, onPickup, onFinish, onCancel, onSkipPhase, onGoBa
           {mission.passageFacilite && <Chip color="#4FA3D1">PF</Chip>}
           {mission.salon && <Chip color="#9B7FE0">Salon</Chip>}
           {mission.noShow && <Chip color="#E0546B">No Show</Chip>}
+          {mission.transit && <Chip color="#E8A33D">{mission.transit}</Chip>}
           {(mission.extras || []).map((k) => (
             <Chip key={k} color={(ASSISTANCE_TYPES[k] || {}).color || "#888"}>+ {k}</Chip>
           ))}
