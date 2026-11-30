@@ -8,6 +8,11 @@ try{var h=location.hash||"";if(h.indexOf("#cfg=")==0){var o=JSON.parse(decodeURI
 </script>
 
 
+
+
+
+
+
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>PMR — Do Brito (RDS)</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
@@ -693,7 +698,8 @@ function parseShiftCode(raw) {
 
   if (code === "R") return { code, label: "Repos", start: null, end: null, hours: 0, color: "var(--text-muted)" };
   if (code === "D") return { code, label: "Départ / démission", start: null, end: null, hours: 0, color: "#3A4453" };
-  if (ZERO_HOUR_CODES[code]) return { code, label: ZERO_HOUR_CODES[code], start: null, end: null, hours: 0, color: "#8A97A8" };
+  // Un code « à 0 h » (ex. mi-temps thérapeutique) devient un code travaillé dès qu'on lui donne une prise et une fin de service.
+  if (ZERO_HOUR_CODES[code] && !FIXED_CODE_TIMES[code]) return { code, label: ZERO_HOUR_CODES[code], start: null, end: null, hours: 0, color: "#8A97A8" };
 
   if (FIXED_CODE_TIMES[code]) {
     const { start, end } = FIXED_CODE_TIMES[code];
@@ -703,11 +709,11 @@ function parseShiftCode(raw) {
     const hours = (endMin - startMin) / 60;
     return {
       code,
-      label: `${FIXED_CODE_LABELS[code]} (${formatMinutesToHHMM(startMin)}–${formatMinutesToHHMM(endMin % (24 * 60))})`,
+      label: `${FIXED_CODE_LABELS[code] || ZERO_HOUR_CODES[code] || code} (${formatMinutesToHHMM(startMin)}–${formatMinutesToHHMM(endMin % (24 * 60))})`,
       start: formatMinutesToHHMM(startMin),
       end: formatMinutesToHHMM(endMin % (24 * 60)),
       hours,
-      color: FIXED_CODE_COLORS[code],
+      color: FIXED_CODE_COLORS[code] || "#8A97A8",
     };
   }
 
@@ -10884,7 +10890,7 @@ function computeAgentStats(requests) {
       if (r.kind === "arrival") a.arrival += 1;
       else a.departure += 1;
       if (r.assignedAt != null) a.pickupTimes.push((r.assignedAt - r.createdAt) / 60000);
-      if (r.status === "done" && r.doneAt != null) {
+      if (r.status === "done" && r.doneAt != null && !r.sautPhase && !(r.kind === "arrival" && r.hallAssignedAt != null)) {
         const start = r.startedAt || r.assignedAt || r.createdAt;
         a.handlingTimes.push((r.doneAt - start) / 60000);
       }
@@ -11399,6 +11405,8 @@ function buildLogEntriesForRequest(r) {
       entries.push({ id: r.id, phase: r.phase, agent: r.agent, label: "Sortie avion", pickup: r.assignedAt, end: r.doneAt ?? null, flight: r.flight, passenger: r.passenger, type: r.type, passageFacilite: r.passageFacilite, noShow: r.noShow, kind: r.kind, time: r.time, notes: r.notes });
     } else if (r.phase === "baggageHall" && r.assignedAt != null) {
       entries.push({ id: r.id, phase: r.phase, agent: r.agent, label: "Salle bagages", pickup: r.assignedAt, end: r.doneAt ?? null, flight: r.flight, passenger: r.passenger, type: r.type, passageFacilite: r.passageFacilite, noShow: r.noShow, kind: r.kind, time: r.time, notes: r.notes });
+    } else if (r.phase === "baggageHall" && r.sautPhase && r.status === "done") {
+      entries.push({ id: r.id, phase: r.phase, agent: r.agent, label: "Salle bagages", pickup: null, end: r.doneAt ?? null, flight: r.flight, passenger: r.passenger, type: r.type, passageFacilite: r.passageFacilite, noShow: r.noShow, kind: r.kind, time: r.time, notes: r.notes });
     }
   } else {
     if (r.hallAssignedAt != null) {
@@ -11446,8 +11454,8 @@ function computeDayStats(requests) {
   const pfCount = list.filter((r) => r.passageFacilite).length;
   const noShowCount = list.filter((r) => r.noShow).length;
   const durations = list
-    .filter((r) => r.status === "done" && r.assignedAt && r.doneAt)
-    .map((r) => (r.doneAt - r.assignedAt) / 60000);
+    .filter((r) => r.status === "done" && (r.hallAssignedAt || r.assignedAt) && r.doneAt)
+    .map((r) => (r.doneAt - (r.hallAssignedAt || r.assignedAt)) / 60000);
   const avgDuration = durations.length ? durations.reduce((a, b) => a + b, 0) / durations.length : null;
   return { total, done, inProgress, waiting, avgDuration, pfCount, noShowCount };
 }
@@ -12255,7 +12263,7 @@ function FlightGroup({ flight, missions, onPickup, onFinish, onCancel, onSkipPha
           )}
         </div>
       )}
-      {missions.map((m) => (
+      {[...missions].sort((x, y) => (x.noShow ? 1 : 0) - (y.noShow ? 1 : 0)).map((m) => (
         <MissionRow key={m.id} mission={m} onPickup={onPickup} onFinish={onFinish} onCancel={onCancel} onSkipPhase={onSkipPhase} onGoBackPhase={onGoBackPhase} onConfirmPF={onConfirmPF} onToggleNoShow={onToggleNoShow} onToggleSalon={onToggleSalon} onUpdateBaggage={onUpdateBaggage} onAssignPhoto={onAssignPhoto} onEditMission={onEditMission} onPlaneContact={onPlaneContact} readOnly={readOnly} agentOptions={agentOptions} />
       ))}
     </div>
@@ -12947,6 +12955,8 @@ const STATUT_MAIL = {
 function MailboxView({ boite }) {
   const { mails, erreur, charge, recharger, annoter } = boite;
   const [filtre, setFiltre] = useState("verifier");
+  const [recherche, setRecherche] = useState("");
+  const [porteeTous, setPorteeTous] = useState(true);
   const [ouvert, setOuvert] = useState(null);
   const [note, setNote] = useState("");
   const [msg, setMsg] = useState("");
@@ -12969,7 +12979,12 @@ function MailboxView({ boite }) {
       .catch((e) => setPdfs((p) => ({ ...p, [m.id]: { erreur: String(e.message || e) } })));
   };
   const nb = (k) => mails.filter((m) => m.statut === k || (k === "verifier" && m.statut === "sansnom")).length;
-  const visibles = mails.filter((m) => filtre === "tous" || m.statut === filtre || (filtre === "verifier" && m.statut === "sansnom"));
+  const normR = (x) => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const mots = normR(recherche).split(/\s+/).filter(Boolean);
+  const enRecherche = mots.length > 0;
+  const visibles = enRecherche
+    ? mails.filter((m) => { if (!porteeTous && !(filtre === "tous" || m.statut === filtre || (filtre === "verifier" && m.statut === "sansnom"))) return false; const t = normR((m.sujet || "") + " " + (m.texte || "") + " " + (m.note || "")); return mots.every((w) => t.includes(w)); })
+    : mails.filter((m) => filtre === "tous" || m.statut === filtre || (filtre === "verifier" && m.statut === "sansnom"));
   const ouvrir = (m) => { if (ouvert === m.id) { setOuvert(null); return; } setOuvert(m.id); setNote(m.note || ""); setMsg(""); if (m.pj && !pdfs[m.id]) chargerPdf(m); };
   const sauver = async (m, verifie) => {
     const ok = await annoter(m.id, note.trim(), verifie);
@@ -12987,6 +13002,17 @@ function MailboxView({ boite }) {
         {puce("ignore", `➖ Sans rapport (${nb("ignore")})`)}
         <button onClick={recharger} style={{ marginLeft: "auto", background: "transparent", color: "var(--text-secondary)", border: "1px solid var(--border-color)", borderRadius: 8, padding: "6px 10px", fontSize: 12.5, cursor: "pointer" }}>{charge ? "Chargement…" : "↻ Actualiser"}</button>
       </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 12 }}>
+        <input type="search" value={recherche} onChange={(ev) => setRecherche(ev.target.value)} placeholder="🔍 Rechercher un vol (AF617) ou un passager (LEBLANC)…" style={{ flex: 1, boxSizing: "border-box", background: "var(--bg-surface)", color: "var(--text-primary)", border: "1px solid var(--border-color)", borderRadius: 8, padding: "9px 12px", fontSize: 14 }} />
+        {enRecherche && <button onClick={() => setRecherche("")} style={{ background: "transparent", color: "var(--text-secondary)", border: "1px solid var(--border-color)", borderRadius: 8, padding: "8px 10px", fontSize: 13, cursor: "pointer" }}>Effacer</button>}
+      </div>
+      {enRecherche && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginBottom: 8 }}>
+          <button onClick={() => setPorteeTous(true)} style={{ background: porteeTous ? "#4FA3D1" : "var(--bg-surface)", color: porteeTous ? "var(--bg-page)" : "var(--text-secondary)", border: "1px solid var(--border-color)", borderRadius: 16, padding: "5px 11px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Tous les mails</button>
+          <button onClick={() => setPorteeTous(false)} style={{ background: !porteeTous ? "#4FA3D1" : "var(--bg-surface)", color: !porteeTous ? "var(--bg-page)" : "var(--text-secondary)", border: "1px solid var(--border-color)", borderRadius: 16, padding: "5px 11px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}>Cet onglet seulement</button>
+          <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>{visibles.length} mail(s) trouvé(s)</span>
+        </div>
+      )}
       {erreur && <div style={{ color: "#E5604D", fontSize: 13, marginBottom: 8 }}>Boîte mail indisponible : {erreur}</div>}
       {!erreur && !charge && visibles.length === 0 && <div style={{ color: "var(--text-muted)", fontSize: 13.5, padding: 24, textAlign: "center", background: "var(--bg-surface)", borderRadius: 10, border: "1px solid var(--border-color)" }}>Aucun mail dans cette liste.</div>}
       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -13317,8 +13343,10 @@ function SharedDayView({
     const done = [];
     groups.forEach((g) => {
       const activeSub = g.filter((m) => !isMissionDone(m));
-      const doneSub = g.filter((m) => isMissionDone(m));
-      if (activeSub.length) active.push(activeSub);
+      // Un No Show reste dans la fiche de son vol (tout en bas) tant que le vol a encore des passagers à traiter.
+      const noShowsRestants = activeSub.length ? g.filter((m) => m.noShow && m.status !== "done" && !m.infoClosed) : [];
+      const doneSub = g.filter((m) => isMissionDone(m) && !noShowsRestants.includes(m));
+      if (activeSub.length) active.push([...activeSub, ...noShowsRestants]);
       if (doneSub.length) done.push(doneSub);
     });
     return { active, done };
@@ -14861,7 +14889,7 @@ function computeAgentMonthDetail(requests, monthKey) {
     if (r.agent) {
       const a = byAgent[r.agent];
       if (r.assignedAt != null) a.pickupMin.push((r.assignedAt - r.createdAt) / 60000);
-      if (r.status === "done" && r.doneAt != null) {
+      if (r.status === "done" && r.doneAt != null && !r.sautPhase && !(r.kind === "arrival" && r.hallAssignedAt != null)) {
         const start = r.startedAt || r.assignedAt || r.createdAt;
         a.handlingMin.push((r.doneAt - start) / 60000);
       }
@@ -17036,7 +17064,7 @@ function TimeDropdown({ value, onChange }) {
   );
 }
 
-function CodeSettingsView({ prefixTimes, fixedTimes, fixedLabels, numberedTimes, onChangePrefix, onChangeFixed, onChangeNumbered, onAddFixed }) {
+function CodeSettingsView({ prefixTimes, fixedTimes, fixedLabels, numberedTimes, onChangePrefix, onChangeFixed, onChangeNumbered, onAddFixed, onRemoveFixed }) {
   const prefixList = ["A", "AA", "B", "BB", "C"];
   const fixedList = Object.keys(fixedTimes).map((key) => ({ key, label: fixedLabels[key] ? `${key} — ${fixedLabels[key]}` : key }));
 
@@ -17059,7 +17087,7 @@ function CodeSettingsView({ prefixTimes, fixedTimes, fixedLabels, numberedTimes,
     });
     entries.push({ code: "R", kind: "zero" });
     entries.push({ code: "D", kind: "zero" });
-    Object.keys(ZERO_HOUR_CODES).forEach((code) => entries.push({ code, kind: "zero" }));
+    Object.keys(ZERO_HOUR_CODES).forEach((code) => { if (!fixedTimes[code]) entries.push({ code, kind: "zero" }); });
     // Tri numérique, pas alphabétique — sinon "A10" passe avant "A2" (comparaison de texte : "1"
     // < "2") — demande explicite ("pourquoi tu n'as pas suivi A1, A2, A3... A9, A10, A11, A12").
     // Sépare le préfixe (lettres) du numéro (chiffres) et compare le préfixe en texte, puis le
@@ -17224,7 +17252,12 @@ function CodeSettingsView({ prefixTimes, fixedTimes, fixedLabels, numberedTimes,
                   <td style={{ ...tdStyle, fontFamily: "'JetBrains Mono', monospace", color: "var(--text-primary)" }}>
                     {parsed ? `${parsed.hours}h` : "—"}
                   </td>
-                  <td style={{ ...tdStyleLeft, fontWeight: 400, color: "var(--text-secondary)" }}>{fixedLabels[code] || ""}</td>
+                  <td style={{ ...tdStyleLeft, fontWeight: 400, color: "var(--text-secondary)" }}>
+                    {fixedLabels[code] || ZERO_HOUR_CODES[code] || ""}
+                    {ZERO_HOUR_CODES[code] && onRemoveFixed && (
+                      <button onClick={() => onRemoveFixed(code)} style={{ marginLeft: 8, background: "none", border: "1px dashed var(--border-color)", color: "var(--text-secondary)", borderRadius: 6, padding: "2px 8px", fontSize: 11, cursor: "pointer" }}>Remettre à 0h</button>
+                    )}
+                  </td>
                 </tr>
               );
             }
@@ -17275,8 +17308,12 @@ function CodeSettingsView({ prefixTimes, fixedTimes, fixedLabels, numberedTimes,
             return (
               <tr key={code}>
                 <td style={tdStyleLeft}>{code}</td>
-                <td style={tdStyle}>—</td>
-                <td style={tdStyle}>—</td>
+                <td style={tdStyle} colSpan={ZERO_HOUR_CODES[code] && onAddFixed ? 2 : 1}>
+                  {ZERO_HOUR_CODES[code] && onAddFixed ? (
+                    <button onClick={() => onAddFixed(code, ZERO_HOUR_CODES[code], "08:00", "12:00")} style={{ background: "none", border: "1px dashed var(--border-color)", color: "var(--text-secondary)", borderRadius: 6, padding: "3px 10px", fontSize: 11.5, cursor: "pointer" }}>Définir prise et fin de service</button>
+                  ) : "—"}
+                </td>
+                {!(ZERO_HOUR_CODES[code] && onAddFixed) && <td style={tdStyle}>—</td>}
                 <td style={{ ...tdStyle, fontFamily: "'JetBrains Mono', monospace", color: "var(--text-primary)" }}>0h</td>
                 <td style={{ ...tdStyleLeft, fontWeight: 400, color: "var(--text-secondary)" }}>
                   {code === "R" ? "Repos" : code === "D" ? "Départ / démission" : ZERO_HOUR_CODES[code] || ""}
@@ -18183,7 +18220,7 @@ function PlanningView({ planning, monthDays, monthLabel, onChange, onCellFocus, 
               const everyone = [...chefPeople, ...agentPeople];
               const count = everyone.filter((p) => {
                 const v = planning[p][d.day];
-                return UNIQUE_ROLE_CODES.includes(v) || /^(AA|BB|A|B|C)\d+$/.test(v || "");
+                return UNIQUE_ROLE_CODES.includes(v) || /^(AA|BB|A|B|C)\d+$/.test(v || "") || (v !== "RDS" && v !== "FORM" && (parseShiftCode(v) || { hours: 0 }).hours > 0);
               }).length;
               return (
                 <td key={d.day} style={{
@@ -18261,7 +18298,7 @@ function PlanningView({ planning, monthDays, monthLabel, onChange, onCellFocus, 
             const everyoneForAvg = [...chefPeople, ...agentPeople];
             const countsForAvg = monthDays.map((d) => everyoneForAvg.filter((p) => {
               const v = planning[p][d.day];
-              return UNIQUE_ROLE_CODES.includes(v) || /^(AA|BB|A|B|C)\d+$/.test(v || "");
+              return UNIQUE_ROLE_CODES.includes(v) || /^(AA|BB|A|B|C)\d+$/.test(v || "") || (v !== "RDS" && v !== "FORM" && (parseShiftCode(v) || { hours: 0 }).hours > 0);
             }).length);
             const avg = countsForAvg.length ? countsForAvg.reduce((s, c) => s + c, 0) / countsForAvg.length : 0;
             return (
@@ -19584,6 +19621,10 @@ function PMRAgentApp() {
       })();
       return { ...p, [code]: { ...current, [field]: value } };
     });
+  const handleRemoveFixedCode = (code) => {
+    setFixedCodeTimes((p) => { const n = { ...p }; delete n[code]; return n; });
+    setFixedCodeLabels((p) => { const n = { ...p }; delete n[code]; return n; });
+  };
   const handleAddFixedCode = (code, label, start, end) => {
     setFixedCodeTimes((p) => ({ ...p, [code]: { start, end } }));
     setFixedCodeLabels((p) => ({ ...p, [code]: label }));
@@ -19938,7 +19979,7 @@ function PMRAgentApp() {
           // Sur une arrivée, seule l'heure de sortie à l'extérieur (fin de la salle bagages)
           // compte réellement quand un collègue a fait la sortie avion : on prend la mission
           // en cours directement, il ne reste qu'à cliquer "Terminer" pour noter cette heure.
-          return { ...r, phase: "baggageHall", status: "in_progress", agent: currentAgent, assignedAt: Date.now(), doneAt: null };
+          return { ...r, phase: "baggageHall", status: "in_progress", agent: currentAgent, assignedAt: null, sautPhase: true, doneAt: null };
         }
         return r;
       })
@@ -19952,7 +19993,7 @@ function PMRAgentApp() {
           return { ...r, phase: "hall", status: "waiting", assignedAt: null, doneAt: null, hallAssignedAt: null, firstDoneAt: null, passageFacilite: false };
         }
         if (r.kind === "arrival" && r.phase === "baggageHall") {
-          return { ...r, phase: "planeExit", status: "waiting", assignedAt: null, doneAt: null, hallAssignedAt: null, firstDoneAt: null };
+          return { ...r, phase: "planeExit", status: "waiting", assignedAt: null, doneAt: null, hallAssignedAt: null, firstDoneAt: null, sautPhase: false };
         }
         return r;
       })
@@ -19975,6 +20016,7 @@ function PMRAgentApp() {
             hallAssignedAt: null,
             firstDoneAt: null,
             passageFacilite: r.kind === "departure" ? false : r.passageFacilite,
+            sautPhase: false,
           };
         }
         return { ...r, status: "waiting", assignedAt: null, doneAt: null };
@@ -20109,14 +20151,14 @@ function PMRAgentApp() {
   // une absence) peuvent apparaître comme "programmés" sur un vol.
   const agentsPresentToday = activeAgents.filter((a) => {
     const parsed = parseShiftCode(planningToday[a]);
-    return parsed && parsed.hours > 0;
+    return parsed && parsed.hours > 0 && planningToday[a] !== "FORM";
   });
   // Les chefs d'équipe présents aujourd'hui peuvent eux aussi être programmés sur un vol, mais
   // UNIQUEMENT via un ajout manuel du chef — jamais par la répartition automatique (qui reste
   // réservée aux agents).
   const chefsPresentToday = activeChefs.filter((c) => {
     const parsed = parseShiftCode(planningToday[c]);
-    return parsed && parsed.hours > 0;
+    return parsed && parsed.hours > 0 && planningToday[c] !== "FORM";
   });
   // Fenêtre horaire réelle de vacation de chaque agent aujourd'hui (ex. "13h00"-"20h30"),
   // calculée en permanence (pas seulement lors d'un dispatch) pour afficher sur chaque vol
@@ -20573,6 +20615,7 @@ function PMRAgentApp() {
                 numberedTimes={numberedCodeTimes}
                 onChangePrefix={handlePrefixTimeChange}
                 onChangeFixed={handleFixedCodeTimeChange}
+                onRemoveFixed={handleRemoveFixedCode}
                 onChangeNumbered={handleNumberedCodeTimeChange}
                 onAddFixed={handleAddFixedCode}
               />
