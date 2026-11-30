@@ -13148,7 +13148,7 @@ function trouverPersonne(nomExcel, candidats) {
   return poss.length === 1 ? poss[0] : null;
 }
 // Compare le planning reçu par mail (par mois) avec celui de l'application.
-function comparerPlanningMail(data, plannings, ignores, moisCourant) {
+function comparerPlanningMail(data, plannings, ignores, moisCourant, extraNoms) {
   const blocs = [];
   Object.keys(data || {}).sort().forEach((mois) => {
     const [y, m] = mois.split("-").map((x) => parseInt(x, 10));
@@ -13158,7 +13158,7 @@ function comparerPlanningMail(data, plannings, ignores, moisCourant) {
     if (y * 12 + (m - 1) < moisCourant) return; // on ne touche pas aux mois passés
     const plan = plannings[cle] || null;
     const nbJours = new Date(y, m, 0).getDate();
-    const candidats = Array.from(new Set([...(plan ? Object.keys(plan) : []), ...USERS.map((u) => u.name)]));
+    const candidats = Array.from(new Set([...(plan ? Object.keys(plan) : []), ...USERS.map((u) => u.name), ...(extraNoms || [])]));
     const changes = [], inconnus = [];
     bloc.lignes.forEach((l) => {
       const p = trouverPersonne(l.nom, candidats);
@@ -19402,7 +19402,7 @@ function PMRAgentApp() {
   // Planning reçu par mail : comparé au planning de l'application, mise à jour en un clic (RDS seulement)
   const planMail = usePlanningMail(currentRole === "rds");
   const [planIgnores, setPlanIgnores] = useState(() => { try { return JSON.parse(localStorage.getItem("pmr_rds_planning_ignore") || "{}"); } catch (e) { return {}; } });
-  const planBlocs = useMemo(() => (planMail.data ? comparerPlanningMail(planMail.data, plannings, planIgnores, new Date().getFullYear() * 12 + new Date().getMonth()) : []), [planMail.data, plannings, planIgnores]);
+  const planBlocs = useMemo(() => (planMail.data ? comparerPlanningMail(planMail.data, plannings, planIgnores, new Date().getFullYear() * 12 + new Date().getMonth(), addedPeople.map((x) => x.name)) : []), [planMail.data, plannings, planIgnores, addedPeople]);
   const ignorerPlanning = (b) => setPlanIgnores((x) => { const n = { ...x, [b.cle]: b.mail }; try { localStorage.setItem("pmr_rds_planning_ignore", JSON.stringify(n)); } catch (e) {} return n; });
   const [codesIgnores, setCodesIgnores] = useState(() => { try { return JSON.parse(localStorage.getItem("pmr_codes_ignore") || "{}"); } catch (e) { return {}; } });
   const codesAMaj = useMemo(() => comparerCodes(planMail.codes, fixedCodeTimes, fixedCodeLabels, codesIgnores), [planMail.codes, fixedCodeTimes, fixedCodeLabels, codesIgnores]);
